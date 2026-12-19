@@ -1,0 +1,327 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>مرجيحة وبحيرة الفصول الأربعة</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: #070a0d;
+      overflow: hidden;
+      font-family: system-ui, -apple-system, sans-serif;
+      color: #f3f6f8;
+      touch-action: none;
+    }
+    canvas {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+    }
+    .hud {
+      position: fixed;
+      top: 14px;
+      left: 50%;
+      transform: translateX(-50%);
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      background: rgba(10, 14, 18, 0.72);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      backdrop-filter: blur(8px);
+      padding: 8px 14px;
+      border-radius: 999px;
+      font-size: 13px;
+      z-index: 10;
+      transition: opacity 0.35s ease;
+    }
+    .hud.hidden { opacity: 0; pointer-events: none; }
+    .dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: var(--season-color, #76d884);
+      box-shadow: 0 0 10px var(--season-color, #76d884);
+    }
+    button {
+      background: rgba(255, 255, 255, 0.1);
+      color: #fff;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      border-radius: 999px;
+      padding: 4px 10px;
+      cursor: pointer;
+      font-size: 12px;
+    }
+    button:hover { background: rgba(255, 255, 255, 0.2); }
+  </style>
+</head>
+<body>
+  <div class="hud" id="hud">
+    <span class="dot" id="seasonDot"></span>
+    <strong id="seasonLabel">الربيع (ساكورا)</strong>
+    <button id="toggleHud">إخفاء</button>
+  </div>
+  <canvas id="scene"></canvas>
+
+  <script>
+    const canvas = document.getElementById('scene');
+    const ctx = canvas.getContext('2d');
+    const hud = document.getElementById('hud');
+    const seasonLabel = document.getElementById('seasonLabel');
+    const seasonDot = document.getElementById('seasonDot');
+    const toggleHud = document.getElementById('toggleHud');
+
+    const SEASONS = [
+      { name: 'الربيع (ساكورا)', badge: '#f6a8c8', skyTop: [120, 175, 225], skyBot: [235, 215, 232], lake: [72, 148, 178], canopy: [242, 152, 192], canopyLight: [255, 212, 230], grass: [94, 178, 92], grassTip: [245, 185, 212], particle: [255, 198, 224] },
+      { name: 'الصيف (أخضر)', badge: '#67d47c', skyTop: [54, 134, 212], skyBot: [176, 224, 240], lake: [36, 128, 162], canopy: [56, 148, 72], canopyLight: [148, 218, 96], grass: [48, 138, 62], grassTip: [142, 214, 92], particle: [220, 250, 140] },
+      { name: 'الخريف (أصفر)', badge: '#f2be42', skyTop: [96, 126, 168], skyBot: [242, 192, 122], lake: [88, 118, 138], canopy: [226, 166, 42], canopyLight: [252, 218, 92], grass: [176, 132, 46], grassTip: [244, 198, 78], particle: [248, 182, 52] },
+      { name: 'الشتاء (أزرق جليدي)', badge: '#7cc8ff', skyTop: [36, 72, 118], skyBot: [146, 192, 224], lake: [48, 108, 156], canopy: [66, 138, 214], canopyLight: [172, 224, 255], grass: [122, 156, 182], grassTip: [228, 244, 255], particle: [225, 244, 255] }
+    ];
+
+    const CELL = 9;
+    let pointerX = null;
+    let swingVel = 0;
+    let swingAngle = 0.08;
+
+    function resize() {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      canvas.width = Math.floor(window.innerWidth * dpr);
+      canvas.height = Math.floor(window.innerHeight * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+    window.addEventListener('resize', resize);
+    resize();
+
+    window.addEventListener('pointermove', (e) => {
+      pointerX = e.clientX / window.innerWidth;
+    });
+    window.addEventListener('pointerdown', (e) => {
+      pointerX = e.clientX / window.innerWidth;
+      swingVel += (pointerX - 0.5) * 0.25;
+    });
+
+    toggleHud.addEventListener('click', () => {
+      hud.classList.toggle('hidden');
+    });
+
+    function lerp(a, b, t) { return a + (b - a) * t; }
+    function lerpRgb(c1, c2, t) {
+      return [
+        Math.round(lerp(c1[0], c2[0], t)),
+        Math.round(lerp(c1[1], c2[1], t)),
+        Math.round(lerp(c1[2], c2[2], t))
+      ];
+    }
+
+    const particles = Array.from({ length: 120 }, () => ({
+      x: Math.random(),
+      y: Math.random(),
+      speed: 0.04 + Math.random() * 0.09,
+      drift: (Math.random() - 0.5) * 0.08
+    }));
+
+    const grassBlades = Array.from({ length: 140 }, (_, i) => ({
+      xRatio: i / 139,
+      height: 18 + Math.random() * 34,
+      phase: Math.random() * Math.PI * 2
+    }));
+
+    function draw(now) {
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const tSec = now * 0.001;
+
+      const cycleDuration = 10;
+      const totalPos = (tSec / cycleDuration) % SEASONS.length;
+      const idxA = Math.floor(totalPos);
+      const idxB = (idxA + 1) % SEASONS.length;
+      const blend = totalPos - idxA;
+
+      const sA = SEASONS[idxA];
+      const sB = SEASONS[idxB];
+      const currentSeason = blend < 0.5 ? sA : sB;
+      seasonLabel.textContent = currentSeason.name;
+      seasonDot.style.setProperty('--season-color', currentSeason.badge);
+
+      const skyTop = lerpRgb(sA.skyTop, sB.skyTop, blend);
+      const skyBot = lerpRgb(sA.skyBot, sB.skyBot, blend);
+      const lakeCol = lerpRgb(sA.lake, sB.lake, blend);
+      const canopyCol = lerpRgb(sA.canopy, sB.canopy, blend);
+      const canopyLight = lerpRgb(sA.canopyLight, sB.canopyLight, blend);
+      const grassCol = lerpRgb(sA.grass, sB.grass, blend);
+      const grassTipCol = lerpRgb(sA.grassTip, sB.grassTip, blend);
+      const partCol = lerpRgb(sA.particle, sB.particle, blend);
+
+      // سماء فوق البحيرة
+      const horizonY = vh * 0.56;
+      const skyGrad = ctx.createLinearGradient(0, 0, 0, horizonY);
+      skyGrad.addColorStop(0, `rgb(${skyTop.join(',')})`);
+      skyGrad.addColorStop(1, `rgb(${skyBot.join(',')})`);
+      ctx.fillStyle = skyGrad;
+      ctx.fillRect(0, 0, vw, horizonY);
+
+      // بحيرة
+      const lakeGrad = ctx.createLinearGradient(0, horizonY, 0, vh);
+      lakeGrad.addColorStop(0, `rgb(${lakeCol.join(',')})`);
+      lakeGrad.addColorStop(1, `rgb(${Math.max(10, lakeCol[0] - 28)}, ${Math.max(15, lakeCol[1] - 25)}, ${Math.max(20, lakeCol[2] - 20)})`);
+      ctx.fillStyle = lakeGrad;
+      ctx.fillRect(0, horizonY, vw, vh - horizonY);
+
+      // بريق الشمس على البحيرة
+      const sunX = vw * 0.52;
+      for (let y = horizonY + 8; y < vh; y += 10) {
+        const spread = 14 + (y - horizonY) * 0.35;
+        const alpha = 0.25 + 0.2 * Math.sin(tSec * 3 + y * 0.12);
+        ctx.fillStyle = `rgba(255, 248, 220, ${alpha})`;
+        ctx.fillRect(sunX - spread * 0.5 + Math.sin(tSec * 2 + y) * 12, y, spread, 4);
+      }
+
+      // قارب صيد يتحرك في البحيرة مع سنارة وخيط
+      const boatProgress = ((tSec * 0.035) % 1.25) - 0.125;
+      const boatX = boatProgress * vw;
+      const boatY = horizonY + (vh - horizonY) * 0.34 + Math.sin(tSec * 2.2) * 5;
+      const boatTilt = Math.cos(tSec * 2.2) * 0.06;
+
+      ctx.save();
+      ctx.translate(boatX, boatY);
+      ctx.rotate(boatTilt);
+
+      // انعكاس خفيف للقارب على الماء
+      ctx.fillStyle = 'rgba(15, 24, 34, 0.25)';
+      ctx.fillRect(-38, 12, 76, 8);
+
+      // جسم القارب
+      ctx.fillStyle = '#5c3822';
+      ctx.beginPath();
+      ctx.moveTo(-46, 0);
+      ctx.lineTo(46, 0);
+      ctx.lineTo(32, 14);
+      ctx.lineTo(-32, 14);
+      ctx.closePath();
+      ctx.fill();
+
+      // صياد جالس في القارب
+      ctx.fillStyle = '#24313d';
+      ctx.fillRect(-10, -14, 12, 14);
+      ctx.fillStyle = '#e5be9e';
+      ctx.beginPath();
+      ctx.arc(-4, -19, 6, 0, Math.PI * 2);
+      ctx.fill();
+
+      // قصبة الصيد والخيط
+      ctx.strokeStyle = '#d6c3a5';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(2, -12);
+      ctx.lineTo(38, -32);
+      ctx.stroke();
+
+      ctx.strokeStyle = 'rgba(245, 250, 255, 0.8)';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(38, -32);
+      ctx.lineTo(38 + Math.sin(tSec * 3) * 4, 34);
+      ctx.stroke();
+
+      ctx.restore();
+
+      // جذع شجرة كبيرة على اليمين وغصن ممتد فوق المرجيحة
+      const trunkX = vw * 0.78;
+      ctx.fillStyle = '#4a3525';
+      ctx.fillRect(trunkX - 38, vh * 0.24, 76, vh * 0.76);
+      ctx.fillRect(vw * 0.28, vh * 0.16, trunkX - vw * 0.25, 34);
+
+      // مظلة الشجرة المتغيرة حسب الفصول
+      const clusters = [
+        [vw * 0.22, vh * 0.16, 120],
+        [vw * 0.38, vh * 0.11, 145],
+        [vw * 0.56, vh * 0.12, 140],
+        [vw * 0.74, vh * 0.14, 155],
+        [vw * 0.90, vh * 0.22, 130]
+      ];
+      for (const [cx, cy, r] of clusters) {
+        ctx.fillStyle = `rgb(${canopyCol.join(',')})`;
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = `rgb(${canopyLight.join(',')})`;
+        ctx.beginPath();
+        ctx.arc(cx - r * 0.22, cy - r * 0.22, r * 0.55, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // فيزياء المرجيحة المعلقة أمام البحيرة
+      const targetAngle = Math.sin(tSec * 1.45) * 0.16 + (pointerX !== null ? (pointerX - 0.5) * 0.18 : 0);
+      swingVel += (targetAngle - swingAngle) * 0.04;
+      swingVel *= 0.92;
+      swingAngle += swingVel;
+
+      const anchorX = vw * 0.5;
+      const anchorY = vh * 0.19;
+      const ropeLen = vh * 0.44;
+      const seatX = anchorX + Math.sin(swingAngle) * ropeLen;
+      const seatY = anchorY + Math.cos(swingAngle) * ropeLen;
+
+      ctx.strokeStyle = '#3a291c';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(anchorX - 24, anchorY);
+      ctx.lineTo(seatX - 38, seatY);
+      ctx.moveTo(anchorX + 24, anchorY);
+      ctx.lineTo(seatX + 38, seatY);
+      ctx.stroke();
+
+      ctx.save();
+      ctx.translate(seatX, seatY);
+      ctx.rotate(-swingAngle * 0.5);
+      ctx.fillStyle = '#7c4d2b';
+      ctx.fillRect(-48, -6, 96, 14);
+      ctx.restore();
+
+      // حشيش تحت المرجيحة (شريط أرضي + خصل متمايلة)
+      const groundY = vh * 0.86;
+      ctx.fillStyle = `rgb(${grassCol.join(',')})`;
+      ctx.fillRect(0, groundY, vw, vh - groundY);
+
+      for (const b of grassBlades) {
+        const bx = b.xRatio * vw;
+        const sway = Math.sin(tSec * 2.4 + b.phase) * 9;
+        ctx.strokeStyle = `rgb(${grassTipCol.join(',')})`;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(bx, groundY + 4);
+        ctx.quadraticCurveTo(bx + sway * 0.5, groundY - b.height * 0.5, bx + sway, groundY - b.height);
+        ctx.stroke();
+      }
+
+      // جزيئات متساقطة
+      for (const p of particles) {
+        p.y += p.speed * 0.016;
+        p.x += (p.drift + Math.sin(tSec + p.y * 8) * 0.03) * 0.016;
+        if (p.y > 1) { p.y = -0.02; p.x = Math.random(); }
+        if (p.x < 0) p.x = 1;
+        if (p.x > 1) p.x = 0;
+
+        ctx.fillStyle = `rgba(${partCol.join(',')}, 0.85)`;
+        ctx.fillRect(p.x * vw, p.y * vh, 5, 5);
+      }
+
+      // طبقة نقاط الفسيفساء
+      ctx.fillStyle = 'rgba(7, 10, 13, 0.22)';
+      for (let x = 0; x < vw; x += CELL) {
+        ctx.fillRect(x, 0, 1.5, vh);
+      }
+      for (let y = 0; y < vh; y += CELL) {
+        ctx.fillRect(0, y, vw, 1.5);
+      }
+
+      requestAnimationFrame(draw);
+    }
+
+    requestAnimationFrame(draw);
+  </script>
+</body>
+</html>
